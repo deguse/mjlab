@@ -165,6 +165,41 @@ class ViserPlayViewer(BaseViewer):
           else:
             self.request_speed_up()
 
+      with self._server.gui.add_folder("Manual Push"):
+        light_buttons = self._server.gui.add_button_group(
+          "Light velocity kick",
+          options=["+X", "-X", "+Pitch", "-Pitch"],
+        )
+
+        @light_buttons.on_click
+        def _(event) -> None:
+          if event.target.value == "+X":
+            payload = {"type": "manual_push", "x": 0.08, "pitch": 0.0}
+          elif event.target.value == "-X":
+            payload = {"type": "manual_push", "x": -0.08, "pitch": 0.0}
+          elif event.target.value == "+Pitch":
+            payload = {"type": "manual_push", "x": 0.0, "pitch": 0.12}
+          else:
+            payload = {"type": "manual_push", "x": 0.0, "pitch": -0.12}
+          self.request_action("CUSTOM", payload)
+
+        strong_buttons = self._server.gui.add_button_group(
+          "Strong velocity kick",
+          options=["+X", "-X", "+Pitch", "-Pitch"],
+        )
+
+        @strong_buttons.on_click
+        def _(event) -> None:
+          if event.target.value == "+X":
+            payload = {"type": "manual_push", "x": 0.15, "pitch": 0.0}
+          elif event.target.value == "-X":
+            payload = {"type": "manual_push", "x": -0.15, "pitch": 0.0}
+          elif event.target.value == "+Pitch":
+            payload = {"type": "manual_push", "x": 0.0, "pitch": 0.25}
+          else:
+            payload = {"type": "manual_push", "x": 0.0, "pitch": -0.25}
+          self.request_action("CUSTOM", payload)
+
       # Let command terms create their own GUI controls.
       env = self.env.unwrapped
       if env.command_manager.active_terms:
@@ -278,6 +313,12 @@ class ViserPlayViewer(BaseViewer):
     if isinstance(payload, dict) and payload.get("type") == "gui_reset":
       self._handle_gui_reset(payload.get("all_envs", False))
       return True
+    if isinstance(payload, dict) and payload.get("type") == "manual_push":
+      self._handle_manual_push(
+        x=float(payload.get("x", 0.0)),
+        pitch=float(payload.get("pitch", 0.0)),
+      )
+      return True
     if action != ViewerAction.FETCH_CHECKPOINT:
       return False
     if self._ckpt_mgr is None:
@@ -336,6 +377,28 @@ class ViserPlayViewer(BaseViewer):
 
     self._pending_update_reasons.add(UpdateReason.ACTION)
     self._sync_ui_state()
+
+  def _handle_manual_push(self, x: float, pitch: float) -> None:
+    """Apply a one-shot root velocity kick to the selected environment."""
+    env = self.env.unwrapped
+    try:
+      asset = env.scene["robot"]
+    except KeyError:
+      self._last_error = "Manual Push requires an entity named 'robot'."
+      print(f"[WARN] {self._last_error}")
+      return
+
+    env_ids = torch.tensor([self._scene.env_idx], dtype=torch.int64, device=env.device)
+    with self._sim_lock:
+      vel_w = asset.data.root_link_vel_w[env_ids].clone()
+      vel_w[:, 0] += x
+      vel_w[:, 4] += pitch
+      asset.write_root_link_velocity_to_sim(vel_w, env_ids=env_ids)
+      env.sim.forward()
+      env.sim.sense()
+
+    self._pending_update_reasons.add(UpdateReason.ACTION)
+    self._scene.request_update()
 
   @override
   def _process_actions(self) -> None:
